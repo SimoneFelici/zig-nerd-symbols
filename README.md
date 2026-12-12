@@ -2,7 +2,7 @@
 
 Zig package for optimizing the embedding of Nerd Font symbols
 
-At build time it subsets the [Symbols Nerd Font](https://github.com/ryanoasis/nerd-fonts) to the glyphs you choose, so only those end up in your binary.
+At build time it subsets the [Nerd Font symbols](https://github.com/ryanoasis/nerd-fonts) to the glyphs you choose.
 
 ## Installation
 
