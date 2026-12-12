@@ -1,0 +1,17 @@
+.{
+    .name = .zig_nerd_symbols,
+    .version = "0.0.0",
+    .fingerprint = 0xe9f2a4b115bb68a2,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .nerd_fonts = .{
+            .url = "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/NerdFontsSymbolsOnly.tar.xz",
+            .hash = "N-V-__8AAMlwTwAhAtzTNEG7Eg4j7oI33o0_gzLbwDalYZEE",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}
