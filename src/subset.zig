@@ -37,10 +37,19 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena);
     if (args.len != 4) return error.Usage;
 
-    // without a selection all the glyphs are kept
-    const all = options.sets.len == 0 and options.glyphs.len == 0;
-
     const symbols = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .limited(16 * 1024 * 1024));
+    const output = try subset(arena, symbols, options.sets, options.glyphs);
+
+    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[2], .data = output.font });
+    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[3], .data = output.constants });
+}
+
+const Output = struct { font: []const u8, constants: []const u8 };
+
+/// Returns the subsetted font
+fn subset(arena: std.mem.Allocator, symbols: []const u8, sets: []const []const u8, wanted: []const []const u8) !Output {
+    // without a selection all the glyphs are kept
+    const all = sets.len == 0 and wanted.len == 0;
 
     const head = table(symbols, .head) orelse return error.MissingTable;
 
@@ -62,7 +71,7 @@ pub fn main(init: std.process.Init) !void {
     // number of advance widths in metrics table
     const num_of_long_hor_metrics = std.mem.readInt(u16, hhea[34..36], .big);
 
-    if (num_of_long_hor_metrics != num_glyphs) return error.UnsupportedFont;
+    if (num_of_long_hor_metrics == 0 or num_of_long_hor_metrics > num_glyphs) return error.InvalidFont;
 
     const loca = table(symbols, .loca) orelse return error.MissingTable;
     const glyf = table(symbols, .glyf) orelse return error.MissingTable;
@@ -138,10 +147,10 @@ pub fn main(init: std.process.Init) !void {
         // the first 258 are the standard Macintosh names, not used by the symbols
         const glyph_name = if (glyph_name_index >= 258) names.items[glyph_name_index - 258] else "";
 
-        const in_set = for (options.sets) |set| {
+        const in_set = for (sets) |set| {
             if (std.mem.startsWith(u8, glyph_name, set) and glyph_name.len > set.len and glyph_name[set.len] == '-') break true;
         } else false;
-        const is_wanted = for (options.glyphs) |name| {
+        const is_wanted = for (wanted) |name| {
             if (std.mem.eql(u8, glyph_name, name)) break true;
         } else false;
         if (!all and !in_set and !is_wanted) continue;
@@ -169,7 +178,15 @@ pub fn main(init: std.process.Init) !void {
         // the glyph data is word aligned
         try new_glyf.writer.splatByteAll(0, (4 - new_glyf.written().len % 4) % 4);
 
-        try new_hmtx.writer.writeAll(hmtx[@as(usize, glyph) * 4 ..][0..4]);
+        if (glyph < num_of_long_hor_metrics) {
+            try new_hmtx.writer.writeAll(hmtx[@as(usize, glyph) * 4 ..][0..4]);
+        } else {
+            // The remaining glyphs have the last advance width and only store the left side bearing
+            const last_metric = (@as(usize, num_of_long_hor_metrics) - 1) * 4;
+            const bearing = @as(usize, num_of_long_hor_metrics) * 4 + (@as(usize, glyph) - num_of_long_hor_metrics) * 2;
+            try new_hmtx.writer.writeAll(hmtx[last_metric..][0..2]);
+            try new_hmtx.writer.writeAll(hmtx[bearing..][0..2]);
+        }
     }
     // the extra entry points to the end of the glyph data
     try new_loca.writer.writeInt(u32, @intCast(new_glyf.written().len), .big);
@@ -273,6 +290,86 @@ pub fn main(init: std.process.Init) !void {
     const font = out.written();
     std.mem.writeInt(u32, font[head_offset + 8 ..][0..4], 0xB1B0AFBA -% checksum(font), .big);
 
-    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[2], .data = font });
-    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[3], .data = constants.written() });
+    return .{ .font = font, .constants = constants.written() };
+}
+
+const test_fonts = [_][]const u8{ @embedFile("regular"), @embedFile("mono") };
+const test_sets = [_][]const u8{
+    "cod",   "custom", "dev", "extra", "fa",  "fae", "iec",  "indentation",
+    "linux", "md",     "oct", "pl",    "ple", "pom", "seti", "weather",
+};
+
+fn expectValid(font: []const u8) !void {
+    const n: usize = std.mem.readInt(u16, table(font, .maxp).?[4..6], .big);
+    try std.testing.expectEqual(n * 4, table(font, .hmtx).?.len);
+    try std.testing.expectEqual((n + 1) * 4, table(font, .loca).?.len);
+    try std.testing.expectEqual(0xB1B0AFBA, checksum(font));
+}
+
+test "all" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+
+    for (test_fonts) |symbols| {
+        const output = try subset(arena_state.allocator(), symbols, &.{}, &.{});
+        try expectValid(output.font);
+        try std.testing.expectEqualSlices(u8, table(symbols, .maxp).?, table(output.font, .maxp).?);
+    }
+}
+
+test "set" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    for (test_fonts) |symbols| {
+        for (test_sets) |set| {
+            const output = try subset(arena, symbols, &.{set}, &.{});
+            try expectValid(output.font);
+            try std.testing.expect(output.constants.len > 0);
+
+            const prefix = try std.fmt.allocPrint(arena, "pub const {s}_", .{set});
+            var lines = std.mem.tokenizeScalar(u8, output.constants, '\n');
+            while (lines.next()) |line| try std.testing.expect(std.mem.startsWith(u8, line, prefix));
+        }
+    }
+}
+
+test "random glyphs" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var prng: std.Random.DefaultPrng = .init(std.testing.random_seed);
+    const random = prng.random();
+
+    for (test_fonts) |symbols| {
+        var glyphs: [test_sets.len][]const u8 = undefined;
+        for (&glyphs, test_sets) |*glyph, set| {
+            const all = try subset(arena, symbols, &.{set}, &.{});
+
+            var lines = std.mem.tokenizeScalar(u8, all.constants, '\n');
+            const count = std.mem.count(u8, all.constants, "\n");
+            for (0..random.uintLessThan(usize, count)) |_| _ = lines.next();
+
+            const line = lines.next().?["pub const ".len..];
+            const name = try arena.dupe(u8, line[0..std.mem.findScalar(u8, line, ' ').?]);
+            name[set.len] = '-';
+            glyph.* = name;
+        }
+
+        const output = try subset(arena, symbols, &.{}, &glyphs);
+        try expectValid(output.font);
+        try std.testing.expectEqual(glyphs.len, std.mem.count(u8, output.constants, "\n"));
+    }
+}
+
+test "mono glyphs width" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+
+    const output = try subset(arena_state.allocator(), @embedFile("mono"), &.{"md"}, &.{});
+    const hmtx = table(output.font, .hmtx).?;
+    var i: usize = 0;
+    while (i < hmtx.len) : (i += 4) try std.testing.expectEqualSlices(u8, hmtx[0..2], hmtx[i..][0..2]);
 }

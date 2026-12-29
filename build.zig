@@ -33,4 +33,14 @@ pub fn build(b: *std.Build) void {
 
     b.getInstallStep().dependOn(&b.addInstallFile(font, "font.ttf").step);
     b.getInstallStep().dependOn(&b.addInstallFile(constants, "glyphs.zig").step);
+
+    subset.root_module.addAnonymousImport("regular", .{ .root_source_file = fonts.path("SymbolsNerdFont-Regular.ttf") });
+    subset.root_module.addAnonymousImport("mono", .{ .root_source_file = fonts.path("SymbolsNerdFontMono-Regular.ttf") });
+
+    const tests = b.addTest(.{
+        .root_module = subset.root_module,
+    });
+    const run_tests = b.addRunArtifact(tests);
+    const test_step = b.step("test", "Run tests");
+    test_step.dependOn(&run_tests.step);
 }
